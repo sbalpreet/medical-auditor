@@ -1,0 +1,10 @@
+Patient is a 58-year-old male presenting with substernal chest pain for the past 2 days,
+described as pressure-like, 7/10 in severity, radiating to the left arm, worsened by exertion.
+Past medical history significant for hypertension and type 2 diabetes mellitus. Current
+medications include lisinopril 10mg daily and metformin 500mg twice daily. On examination,
+patient is diaphoretic with stable vital signs. Given the risk factors (hypertension, diabetes,
+age) and exertional nature of the pain, acute coronary syndrome is high on the differential;
+ECG and troponin were ordered to evaluate for ischemia. ECG shows nonspecific ST changes;
+troponin pending. Assessment: Chest pain, likely angina, rule out ACS. Plan: Admit for serial
+troponins and cardiology consultation. Continue home medications. Follow-up with cardiology
+within 1 week post-discharge, return to ED immediately if pain worsens or recurs.

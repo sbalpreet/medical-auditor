@@ -1,0 +1,74 @@
+[
+  {
+    "section": "History of Present Illness (HPI)",
+    "weight": 0.20,
+    "severity": "high",
+    "check_type": "symptom_fields",
+    "fields": ["duration", "severity", "location"],
+    "guideline_reference": "CMS 1995/1997 Documentation Guidelines for E/M Services — HPI elements (location, duration, severity, associated signs/symptoms)",
+    "recommendation": "Document symptom {field} for each presenting complaint"
+  },
+  {
+    "section": "Relevant Medical History",
+    "weight": 0.10,
+    "severity": "medium",
+    "check_type": "list_nonempty",
+    "target": "medical_history",
+    "guideline_reference": "Institutional SOP § 3.2 — Past Medical/Surgical History Review",
+    "recommendation": "Include relevant past medical/surgical history"
+  },
+  {
+    "section": "Medication Review",
+    "weight": 0.10,
+    "severity": "high",
+    "check_type": "list_nonempty",
+    "target": "medications",
+    "guideline_reference": "Institutional SOP § 4.1 — Medication Reconciliation Requirement",
+    "recommendation": "Document current medication review (or explicitly note 'no current medications')"
+  },
+  {
+    "section": "Assessment / Diagnosis",
+    "weight": 0.15,
+    "severity": "high",
+    "check_type": "list_nonempty",
+    "target": "diagnoses",
+    "guideline_reference": "CMS Documentation Guidelines — Assessment element required to justify E/M level",
+    "recommendation": "Document an assessment/diagnosis (including differential diagnosis where applicable)"
+  },
+  {
+    "section": "Clinical Reasoning",
+    "weight": 0.15,
+    "severity": "medium",
+    "check_type": "text_present",
+    "target": "clinical_reasoning",
+    "guideline_reference": "Institutional SOP § 5.4 — Assessment must state reasoning linking findings to diagnosis",
+    "recommendation": "Add clinical reasoning that connects findings/history to the assessment"
+  },
+  {
+    "section": "Investigations / Labs",
+    "weight": 0.10,
+    "severity": "low",
+    "check_type": "list_nonempty",
+    "target": "investigations",
+    "guideline_reference": "CMS Documentation Guidelines — ordered/reviewed diagnostic studies must be documented",
+    "recommendation": "Document tests/labs ordered or reviewed"
+  },
+  {
+    "section": "Treatment Plan",
+    "weight": 0.10,
+    "severity": "high",
+    "check_type": "list_nonempty",
+    "target": "treatment_plan",
+    "guideline_reference": "CMS Documentation Guidelines — plan of care element",
+    "recommendation": "Document the treatment/medication plan"
+  },
+  {
+    "section": "Follow-up Instructions",
+    "weight": 0.10,
+    "severity": "low",
+    "check_type": "list_nonempty",
+    "target": "follow_up",
+    "guideline_reference": "Institutional SOP § 6.1 — Follow-up/return precautions must be documented",
+    "recommendation": "Document follow-up instructions or return precautions"
+  }
+]

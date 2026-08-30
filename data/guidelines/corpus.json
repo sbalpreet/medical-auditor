@@ -1,0 +1,52 @@
+[
+  {
+    "id": "hpi-elements",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"History of Present Illness (HPI)\", p.7",
+    "text": "The HPI is a chronological description of the development of the patient's present illness from the first sign and/or symptom or from the previous encounter to the present. It includes the following elements: location, quality, severity, duration, timing, context, modifying factors, and associated signs and symptoms. A brief HPI consists of one to three elements of the HPI. An extended HPI consists of at least four elements of the HPI, or the status of at least three chronic or inactive conditions."
+  },
+  {
+    "id": "history-review",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"Past, Family, and/or Social History (PFSH)\", p.9",
+    "text": "The PFSH consists of a review of three areas: past history (the patient's past experiences with illnesses, operations, injuries and treatments); family history (a review of medical events in the patient's family, including diseases which may be hereditary or place the patient at risk); and social history (an age-appropriate review of past and current activities). A pertinent PFSH is a review of the history area(s) directly related to the problem(s) identified in the HPI; at least one specific item from any of the three history areas must be documented."
+  },
+  {
+    "id": "medication-reconciliation",
+    "source": "Institutional SOP 4.1, Medication Reconciliation Requirement",
+    "text": "At every encounter, the current medication list must be reviewed and documented, including prescription medications, over-the-counter drugs, and supplements. If the patient reports no current medications, this must be explicitly documented rather than left blank, to distinguish 'reviewed, none reported' from 'not reviewed'."
+  },
+  {
+    "id": "assessment-requirement",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"Number of Diagnoses or Management Options\", p.44",
+    "text": "For each encounter, an assessment, clinical impression, or diagnosis should be documented. It may be explicitly stated or implied in documented decisions regarding management plans and/or further evaluation. For a presenting problem without an established diagnosis, the assessment or clinical impression may be stated in the form of differential diagnoses or as a 'possible', 'probable', or 'rule out' (R/O) diagnosis."
+  },
+  {
+    "id": "clinical-reasoning",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"Number of Diagnoses or Management Options\", p.44",
+    "text": "The number of possible diagnoses and/or the number of management options that must be considered is based on the number and types of problems addressed during the encounter, the complexity of establishing a diagnosis, and the management decisions that are made by the physician. Generally, decision making with respect to a diagnosed problem is easier than that for an identified but undiagnosed problem; problems which are improving or resolving are less complex than those which are worsening or failing to change as expected."
+  },
+  {
+    "id": "diagnostic-studies",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"Amount and/or Complexity of Data to Be Reviewed\", p.46",
+    "text": "If a diagnostic service (test or procedure) is ordered, planned, scheduled, or performed at the time of the E/M encounter, the type of service, e.g. lab or x-ray, should be documented. The review of lab, radiology and/or other diagnostic tests should be documented; a simple notation such as 'WBC elevated' or 'chest x-ray unremarkable' is acceptable."
+  },
+  {
+    "id": "plan-of-care",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"General Principles of Medical Record Documentation\", p.4",
+    "text": "The documentation of each patient encounter should include: reason for encounter and relevant history, physical examination findings, and prior diagnostic test results; assessment, clinical impression, or diagnosis; plan for care; and date and legible identity of the observer. The patient's progress, response to and changes in treatment, and revision of diagnosis should be documented."
+  },
+  {
+    "id": "followup-instructions",
+    "source": "Institutional SOP 6.1, Follow-up and Return Precautions",
+    "text": "Every encounter note must document follow-up instructions, including the timeframe for routine follow-up and explicit return precautions describing symptoms or circumstances that should prompt the patient to seek care sooner. Vague instructions such as 'follow up if worse' do not satisfy this requirement without specifying what 'worse' means for this patient."
+  },
+  {
+    "id": "symptom-severity",
+    "source": "CMS 1997 Documentation Guidelines for Evaluation and Management Services, \"History of Present Illness (HPI)\", p.7 + Institutional SOP severity convention",
+    "text": "Severity is one of the eight recognized elements of the History of Present Illness under the CMS E/M documentation guidelines. Institutional convention requires severity to be recorded using a consistent, reproducible descriptor -- such as a numeric pain scale (e.g. 7 out of 10), or a qualitative descriptor tied to functional impact (e.g. 'severe enough to limit walking') -- rather than left implicit or omitted."
+  },
+  {
+    "id": "documentation-completeness-general",
+    "source": "CMS 1995 Documentation Guidelines for Evaluation and Management Services, \"What Is Documentation and Why Is It Important?\", p.1",
+    "text": "Medical record documentation is required to record pertinent facts, findings, and observations about an individual's health history including past and present illnesses, examinations, tests, treatments, and outcomes. The medical record chronologically documents the care of the patient and is an important element contributing to high quality care. An appropriately documented medical record can reduce many of the 'hassles' associated with claims processing and may serve as a legal document to verify the care provided, if necessary."
+  }
+]
