@@ -1313,6 +1313,116 @@ limitations section, not softened.
 
 ---
 
+## 23. Rule set v3 — from "258 rules, 52 automated" to "46 rules, 46 automated"
+
+§22 built real infrastructure for a large rule set, but ended with an
+honest, awkward number: 258 rules, only 52 automated, 206 explained away
+as out of scope. The user's next instruction was direct: stop
+maintaining rules that do nothing, and go find real, additional rules
+that actually CAN be checked. This section is that rebuild.
+
+**What "remove the rules that do nothing" meant in practice.**
+`data/guidelines/compliance_rules_active.csv` (46 rules) is now the rule
+engine's actual source (`rules_engine.RULES_CSV_PATH`), replacing
+`compliance_rules_full.csv` (258 rules) in that role -- the 258-rule file
+still exists as a broader reference/citation library, it's just no
+longer what gets scored against. The new file was built by
+`scripts/build_active_rules.py`, deterministically, from two sources:
+39 rules carried over verbatim from §22's already-working
+`AUTOMATION_MAP` (minus 3 exact duplicates -- `CC-002`/`GEN-004` and
+`CC-001` all reduced to the identical "is chief_complaint present" check
+under automation; keeping all three would have produced three
+near-identical findings on one missing field, not three real signals),
+plus 7 newly researched rules. **Every rule in the active file is
+automated — `automation_coverage()` now reports 46/46, not 52/258.**
+
+**Where the 7 new rules actually came from.** Not invented -- researched
+via web search against real documentation-quality sources this project
+hadn't cited before (Joint Commission standards, AMA Code of Medical
+Ethics, CMS telehealth guidance), specifically screened for "is this
+checkable from note text alone," the same bar §22 used to decide what's
+automatable:
+- **DISCHARGE-001** (discharge condition documented) — Joint Commission
+  RC.02.04.01's six required discharge summary elements; missing
+  discharge condition is explicitly called out as one of the most
+  frequently cited survey deficiencies.
+- **CONSENT-001** (informed consent documented before a procedure) — AMA
+  Code of Medical Ethics Opinion 2.1.1.
+- **PAIN-REASSESS-001** (pain reassessed after treatment, not just rated
+  once) — Joint Commission pain management standards. Distinct from the
+  existing HPI severity check, which only captures the *initial* rating.
+- **EDU-002** (patient's understanding of education verified, e.g.
+  teach-back) — Joint Commission PC.02.03.01. Distinct from `PLAN-004`/
+  `FU-005`, which only check that education was *given*, not understood.
+- **TELE-001** (telehealth consent + patient location documented) — CMS
+  telehealth documentation requirements.
+- **MEDREC-001** (medication list reconciled at a referral/transfer) —
+  Joint Commission National Patient Safety Goal for medication
+  reconciliation across care transitions.
+- **DQ-DONOTUSE-001** (no dangerous/ambiguous abbreviations) — the
+  Joint Commission's official "Do Not Use" list (`U`, `IU`, `QD`/`QOD`,
+  trailing/missing zeroes, `MS`/`MSO4`/`MgSO4`).
+
+**Six new `ExtractedNote` fields, not a dozen.** Most of the 7 new rules
+reused fields already added in §22 (`procedures`, `referrals`,
+`patient_education`) as their applicability gate — only
+`discharge_condition`, `informed_consent`, `pain_reassessment`,
+`patient_understanding_verified`, `encounter_modality`, and
+`telehealth_consent_location` were genuinely new.
+
+**Applicability needed a second gating mechanism.** §22's
+`_condition_applies()` only knew how to gate on a keyword
+(`_CONDITION_KEYWORDS`, e.g. "chest pain" for the `CHEST-*` bundle). Five
+of the new rules gate on a DIFFERENT STRUCTURED FIELD being non-empty
+instead (`CONSENT-001` only applies if `procedures` is non-empty;
+`MEDREC-001` only if `referrals` is non-empty; etc.) -- a new
+`_STRUCTURAL_GATES` dict added alongside the keyword one, checked first.
+Same underlying principle either way: the trigger must be something the
+extraction already captured independently, not assumed from the
+target field's own emptiness.
+
+**`DQ-DONOTUSE-001` is the one rule that reads the raw note, not the
+structured extraction** -- checking for a banned abbreviation is
+fundamentally a question about the note's literal wording, which
+structured extraction (by design) throws away. This required changing
+`evaluate()`'s signature to accept an optional `raw_note` parameter
+(`graph.py`'s `compliance_node` now passes `state["raw_note"]` through)
+-- optional, not required, so existing callers (tests, the synthetic ML
+generator) that don't have a raw note don't break; that one rule is
+simply skipped for those calls rather than raising.
+
+**A flagged, known false-positive risk in the new abbreviation check.**
+"MS" is on the Do Not Use list because it's ambiguous between morphine
+sulfate and magnesium sulfate -- but "MS" is also the standard
+abbreviation for Multiple Sclerosis, a real diagnosis. A note
+documenting an MS diagnosis will trigger this check incorrectly. Not
+silently accepted as fine -- flagged in the code comment, the CSV row's
+own description, and here, the same honesty standard as every other
+keyword-based heuristic in this module.
+
+**Verified end-to-end on a real audit, not assumed to work.** A real
+chest-pain note including a procedure, a consent discussion, a pain
+reassessment, teach-back, and a "QD" dosing abbreviation was run through
+the full pipeline. Genuine result, not cherry-picked: `procedures`,
+`informed_consent`, `pain_reassessment`, and `patient_understanding_verified`
+were all extracted correctly from the actual note text (no repeat of
+§22's few-shot-leakage bug this time), and `DQ-DONOTUSE-001` correctly
+fired on the "QD" in the note. One genuine miss in the same run:
+`discharge_condition` was NOT extracted despite the note explicitly
+stating "Discharge condition: stable, chest pain resolved" -- reported
+here as a new, real, unfixed finding, not smoothed over.
+
+**What this did NOT fix.** The extraction reliability regression from
+§22 (real notes failing structured-output validation at a much higher
+rate than the old 8-field schema) is untouched by this section -- if
+anything, 6 more optional fields is a small amount of additional
+surface area for that same failure mode, though the fields added here
+are simple flat strings, not the nested-object confusion that caused
+most of §22's failures. Not re-measured against the full 45-note set in
+this session (that reseed takes hours) -- an open item, not a claimed fix.
+
+---
+
 ## What's next
 
 Done:
@@ -1327,45 +1437,65 @@ Done:
 4. ~~Expanded rule engine (258-rule CSV, 52 automated)~~ — see §22.
    `data/guidelines/compliance_rules_full.csv` + `ExtractedNote`'s 18 new
    fields + `scripts/slo_scorecard.py` for the system's own SLO rows.
+5. ~~Curated rule set v3 (46 rules, 46 automated)~~ — see §23.
+   `data/guidelines/compliance_rules_active.csv`, built by
+   `scripts/build_active_rules.py`, is now the rule engine's live source
+   -- 100% automated, 7 new rules researched from Joint Commission/AMA/CMS
+   sources this project hadn't cited before.
 
 Not yet built:
-5. **Retrain `src/ml/` on real feedback** once `storage/feedback.jsonl`
+6. **Retrain `src/ml/` on real feedback** once `storage/feedback.jsonl`
    has accumulated enough real reviewer verdicts to be worth training on.
-6. **Recalibrate provisional thresholds** (`risk_level_for()`,
+7. **Recalibrate provisional thresholds** (`risk_level_for()`,
    `critic_agent.decide()`'s escalation floors, `triage.needs_review()`'s
    flagging rules) against real reviewer agreement rates instead of
    hand-picked defaults -- §22's SLO scorecard makes this more urgent,
-   not less: 100% of 44 real audits now trigger human review under the
-   stricter 52-rule set, which may mean the thresholds (tuned against the
-   old 8-rule set) need to move, not that every note is genuinely HIGH risk.
-7. **Re-run §15/§16/§18's specific findings against the new real data.**
+   not less: 100% of 44 real audits triggered human review under the
+   52-rule set; worth re-measuring against the new 46-rule set (§23) too,
+   since it's a different (not simply larger) rule set.
+8. **Re-run §15/§16/§18's specific findings against the new real data.**
    Those sections' concrete evidence (the ACS false positive, the
    rule/ML disagreement, the DeepEval same-model-judge miss) all came from
    the 5 synthetic notes, now archived at `data/synthetic_examples/`. The
    45 real notes haven't been checked yet for whether the same failure
    patterns recur, get worse, or don't appear at all — that's a real,
    open question now that real data exists to ask it against.
-8. **Strengthen the "is this a clinical document" check.** §21's mitigation
+9. **Strengthen the "is this a clinical document" check.** §21's mitigation
    (a prompt rule) measurably helped on the one hallucination case found,
    but isn't proven against ambiguous inputs (a document that mentions
    health only in passing). A more robust version might need a second,
    independent signal beyond "does the LLM think this is empty" -- worth
    revisiting once more real uploads (not just hand-picked test cases)
    have gone through it.
-9. **Fix the `return_precautions` few-shot leakage bug found in §22.**
-   Real, reproducible on at least one real audit, not yet mitigated or
-   re-verified -- needs the same treatment as §21's hallucination fix
-   (a prompt change, then an actual re-run to confirm it helped, not
-   assumed).
-10. **Grow AUTOMATION_MAP past 52/258 rules.** The biggest remaining
-    blocks: per-organ-system exam findings (needs a structured exam
-    finding library, not just free-text `examination_findings`), any
-    ICD-10 rule (needs this project to extract/assign codes, not just
-    diagnosis text — a real scope question, not just more engineering
-    time), and E/M/history/exam LEVEL determination (a billing-complexity
-    subsystem this project has never claimed to build).
-11. **Address the AUDIT-007/AUDIT-010 latency gap** §22's scorecard
+10. **Fix the `return_precautions` few-shot leakage bug found in §22 --
+    and the NEW `discharge_condition` extraction miss found in §23.**
+    The leakage bug hasn't been re-verified as fixed. The §23 miss is
+    freshly found: `discharge_condition` wasn't extracted on a real note
+    that explicitly stated it. Both need the same treatment as §21's
+    hallucination fix -- a targeted change, then an actual re-run to
+    confirm it helped, not assumed.
+11. **Fix the extraction reliability regression from §22** (real notes
+    failing structured-output validation at a much higher rate than the
+    old 8-field schema) -- §23 added 6 more optional fields without
+    addressing this, on the reasoning that they're simple flat strings,
+    not the nested-object confusion that caused most §22 failures, but
+    that's untested against the full 45-note set, not confirmed safe.
+12. **Research and automate more rules, following §23's pattern** --
+    now that the active rule set is 100% automated, "grow the rule set"
+    means finding more real, checkable documentation standards (the same
+    way DISCHARGE-001/CONSENT-001/etc. were sourced) and adding fields
+    for them, not chasing coverage on rules that need data this project
+    fundamentally doesn't have (ICD-10 codes, billing levels, EHR
+    audit-trail metadata -- those stay explicitly out of scope, tracked
+    for reference in `compliance_rules_full.csv`, not the active file).
+13. **Address the AUDIT-007/AUDIT-010 latency gap** §22's scorecard
     measured directly (209s on a short note vs. a 30s/5s target) --
     the honest options are accepting local-3B-model latency as a stated
     limitation, switching to `LLM_PROVIDER=gemini` for the paper's
     reported numbers, or both (report local AND hosted numbers).
+14. **Reseed all 45 real notes under the v3 rule set (§23).** Not done in
+    this session -- a full reseed takes hours on local hardware (see
+    §14/§22) and this section's changes were verified with one real
+    end-to-end audit instead, not a full-dataset re-run. The dashboard's
+    Analytics tab still reflects the older §22 rule set's numbers until
+    this happens.

@@ -812,6 +812,61 @@ for human review, against a stated <20% target. Is that a bug?**
 > throughout this project: report the number, then explain what it is
 > and isn't evidence of.
 
+---
+
+## Rule set v3 — 46 rules, 46 automated (Phase 7, §23)
+
+**Q: Why not just keep the 258-rule file and slowly automate more of it
+over time?**
+> A: Because a 258-row file where 80% of the rows silently do nothing is
+> worse documentation than a 46-row file where every row works —
+> especially for a compliance system, where a reader (a grader, a
+> teammate, a future auditor of the auditor) reasonably assumes a listed
+> rule is being checked. Keeping the full file as a reference/citation
+> library (it still exists, `compliance_rules_full.csv`) while making the
+> ACTIVE file 100% functional is more honest than either deleting the
+> research entirely or leaving it mixed in with what's actually live.
+
+**Q: How did you decide which 7 new rules to add, instead of just picking
+CMS rules you'd already used?**
+> A: Deliberately looked at OTHER real documentation-quality sources this
+> project hadn't cited yet — Joint Commission standards (discharge
+> summary elements, pain reassessment, patient education verification,
+> medication reconciliation, the Do Not Use abbreviation list), the AMA
+> Code of Medical Ethics (informed consent), and CMS telehealth guidance.
+> Each was screened against the same bar Phase 6 used for automatability:
+> can this be checked from note text alone, using a field the Extraction
+> Agent can realistically populate? Rules that failed that bar (most
+> ICD-10 sequencing rules, billing-level rules) were left out, same
+> reasoning as before, just applied to NEW candidates instead of the old
+> 258.
+
+**Q: The `DQ-DONOTUSE-001` abbreviation check can misfire on "MS" for
+Multiple Sclerosis. Why ship a rule with a known false-positive case
+instead of fixing it first?**
+> A: Because the alternative — silently dropping "MS" from the banned
+> list to avoid the collision — would hide a REAL Joint Commission
+> requirement to dodge a rare, flagged edge case, and pretending the
+> check has no failure mode would be worse than shipping it with the
+> failure mode documented. The same judgment call is made throughout this
+> project (the CHEST-*/DIAB-*/HTN-* keyword gates have the identical
+> "can misfire" caveat) — a documented heuristic that's honest about its
+> blind spot is more trustworthy than a slightly-narrower one presented
+> as exact.
+
+**Q: `DQ-DONOTUSE-001` needed you to change `evaluate()`'s function
+signature. Why didn't the other 45 rules need that?**
+> A: Because every other rule checks the STRUCTURED extraction
+> (`ExtractedNote`), which `evaluate()` already received. Checking for a
+> banned abbreviation is fundamentally different — it's a question about
+> the note's literal wording, and structured extraction deliberately
+> throws literal wording away (that's the whole point of extracting
+> "chief_complaint": 'chest pain' instead of keeping the original
+> sentence). The only way to check something about exact text is to give
+> the function the text — hence `raw_note` as a new, OPTIONAL parameter,
+> so callers that never have raw text (unit tests, the synthetic ML
+> dataset generator) don't break; that one rule is just skipped for them.
+
 **Q: `corpus.json` changed on disk — why did you have to restart the
 API server for that to matter?**
 > A: `embeddings.py`'s `GuidelineCorpus` embeds the corpus exactly once

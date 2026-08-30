@@ -2,7 +2,7 @@
 
 An AI system that reads a clinical note and checks: **is this documented well enough?**
 
-It doesn't diagnose patients. It checks whether the *paperwork* is complete — is the symptom description detailed enough, is a treatment plan written down, is there a follow-up plan, does anything in the note contradict itself, and so on — against a real set of documentation rules (CMS billing/documentation guidelines + ICD-10 coding rules). Then it tells you exactly what's missing, points to the real rule it's based on, and flags anything that needs a human to double check.
+It doesn't diagnose patients. It checks whether the *paperwork* is complete — is the symptom description detailed enough, is a treatment plan written down, is there a follow-up plan, was informed consent documented, does anything in the note contradict itself, and so on — against 46 real documentation rules sourced from CMS E/M guidelines, Joint Commission standards, and the AMA Code of Medical Ethics. **Every one of those 46 rules is actually checked** — not a padded list of things it claims to look for; see [`docs/LEARNING_LOG.md` §23](docs/LEARNING_LOG.md) for exactly how that was verified. Then it tells you exactly what's missing, points to the real rule it's based on, and flags anything that needs a human to double check.
 
 This is a research/course project comparing itself against a published paper ("Using secure AI agents integrated within the EMR for the evaluation of blood culture appropriateness") that found plain LLM judgment unreliable for this kind of task. This project's whole design bet is: **let AI read the note, but let plain code make every decision** — that's the thing being tested.
 
@@ -25,7 +25,7 @@ This is a research/course project comparing itself against a published paper ("U
 You give it a clinical note (text, PDF, photo, or Word doc). It goes through 8 steps automatically:
 
 1. **Reading** — an AI reads the messy note and turns it into a neat, organized checklist (symptoms, history, medications, diagnosis, plan, etc.)
-2. **Grading the checklist** — plain code (no AI) compares that checklist against 258 real documentation rules and lists what's missing
+2. **Grading the checklist** — plain code (no AI) compares that checklist against 46 real documentation rules — all of them actually checked, none of them padding — and lists what's missing
 3. **Proof-finding** — for everything flagged as missing, it finds and quotes the exact real guideline sentence that explains why it matters
 4. **Fact-checking** — a second AI re-reads the whole note looking for contradictions (like one part saying "no chest pain" and another treating chest pain)
 5. **Final call** — plain code combines the checklist score and any contradictions into one risk level: LOW / MEDIUM / HIGH
@@ -38,11 +38,12 @@ A person can then confirm or correct any flagged audit in the Review Queue tab �
 ## Is this ready to trust in production?
 
 No — and that's intentional, this is a research project, not a shipped product. Concretely, right now:
-- Only 52 of the 258 documentation rules are actually automated yet (the rest need data this project doesn't have — assigned billing codes, EHR audit-trail metadata)
+- All 46 active rules are automated, but rules that need data this project doesn't have (assigned billing codes, EHR audit-trail metadata) were deliberately left out rather than faked — see `docs/LEARNING_LOG.md` §22/§23 for what's out of scope and why
 - The "second opinion" ML model is trained on made-up practice data, not real reviewer decisions
 - Nobody has reviewed any flagged audit yet, so the risk thresholds haven't been validated against real judgment
-- On this dev machine, one audit takes 1-3 minutes (local AI model on modest hardware) — a hosted API would be much faster
-- A few known bugs are documented, not hidden — see `docs/LEARNING_LOG.md`'s numbered sections for the full, honest list, including things that were tried and only partially fixed
+- On this dev machine, one audit takes 1-3+ minutes (local AI model on modest hardware) — a hosted API would be much faster
+- Extraction (turning free text into structured data) fails on a meaningful fraction of real notes with the current larger checklist — a real, open reliability issue, not hidden
+- A few other known bugs are documented, not hidden — see `docs/LEARNING_LOG.md`'s numbered sections for the full, honest list, including things that were tried and only partially fixed
 
 ## Setup
 
@@ -93,7 +94,12 @@ A few optional extras, run from the project's root folder:
 
 ```bash
 # Fill the dashboard with example audits so it's not empty the first time you open it
+# (slow -- each note is a real AI call, expect 1-3+ minutes per note)
 python -m scripts.seed_dashboard
+
+# Rebuild the 46-rule active rule set from scratch (only needed if you edit
+# scripts/build_active_rules.py's rule list)
+python -m scripts.build_active_rules
 
 # Train the "second opinion" ML model (takes seconds, no AI calls needed)
 python -m src.ml.train
@@ -111,9 +117,10 @@ pytest tests/ -v
 |---|---|
 | `src/agents/` | Each AI/logic step (extraction, compliance, evidence, consistency, critic, ML risk, report, triage) |
 | `src/graph.py` | Wires all the steps together into one pipeline |
-| `src/rules_engine.py` | The 258 documentation rules and which ones are actually checked |
+| `src/rules_engine.py` | Loads and checks the 46 active documentation rules |
 | `src/ingestion.py` | Turns an uploaded PDF/photo/Word doc into plain text |
-| `data/guidelines/compliance_rules_full.csv` | The 258 documentation rules themselves |
+| `data/guidelines/compliance_rules_active.csv` | The 46 rules actually used to score notes (100% automated) |
+| `data/guidelines/compliance_rules_full.csv` | A larger, 258-rule reference library (only some of it automated) — kept for citation completeness, not scored against |
 | `data/guidelines/corpus.json` | Real CMS guideline text used as evidence |
 | `data/sample_notes/` | 45 real example clinical notes to try the system on |
 | `dashboard/app.py` | The Streamlit dashboard shown above |

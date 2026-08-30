@@ -53,6 +53,13 @@ def test_fully_documented_note_scores_high():
         follow_up=["cardiology follow-up in 1 week post-discharge"],
         return_precautions="return immediately if pain worsens or recurs",
         patient_education=["discussed warning signs of ACS"],
+        discharge_condition="stable, improved from admission",
+        pain_reassessment="pain improved to 2/10 after treatment",
+        patient_understanding_verified="patient verbalized understanding of warning signs",
+        # procedures/encounter_modality/referrals intentionally left empty --
+        # CONSENT-001/TELE-001/MEDREC-001 are gated on those fields (Phase 7,
+        # docs/LEARNING_LOG.md #23) and simply don't apply to this note, same
+        # as HTN-*/DIAB-*/CHEST-*'s keyword gates not applying when irrelevant.
     )
     _, findings, completeness = evaluate(extracted)
     assert completeness == 1.0
@@ -97,6 +104,7 @@ def test_weights_sum_to_one():
         vitals=["x"], chronic_condition_status="x", treatment_plan=["x"],
         follow_up=["specific follow-up appointment in two weeks"],
         return_precautions="x", patient_education=["x"],
+        discharge_condition="x", pain_reassessment="x", patient_understanding_verified="x",
     )
     _, _, completeness = evaluate(extracted)
     assert completeness == 1.0

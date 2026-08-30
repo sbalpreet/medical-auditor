@@ -91,6 +91,16 @@ class ExtractedNote(BaseModel):
     return_precautions: str | None = None        # specific symptoms/circumstances that should prompt earlier return
     patient_education: list[str] = Field(default_factory=list)  # education/counseling materials or instructions provided
 
+    # --- Added for the curated v3 rule set (data/guidelines/compliance_rules_active.csv,
+    # see docs/LEARNING_LOG.md #23), sourced from Joint Commission / AMA / CMS
+    # documentation standards rather than only CMS E/M 1995/1997. ---
+    discharge_condition: str | None = None        # patient's condition at discharge/end of encounter (Joint Commission RC.02.04.01)
+    informed_consent: str | None = None           # informed consent discussion documented for a procedure (AMA Code of Medical Ethics 2.1.1)
+    pain_reassessment: str | None = None          # pain reassessed after an intervention (Joint Commission pain management standards)
+    patient_understanding_verified: str | None = None  # e.g. "patient verbalized understanding" / teach-back (Joint Commission PC.02.03.01)
+    encounter_modality: str | None = None         # "telehealth", "in-person", "phone", etc. -- if not stated, leave null, don't assume in-person
+    telehealth_consent_location: str | None = None  # for telehealth encounters: consent obtained + patient's location (CMS telehealth documentation requirements)
+
 
 class SectionScore(BaseModel):
     """How completely one documentation section (e.g. "HPI") was filled in."""

@@ -108,7 +108,7 @@ def extract_node(state: AuditState) -> AuditState:
 def compliance_node(state: AuditState) -> AuditState:
     if state.get("error"):
         return {}
-    section_scores, findings, documentation_completeness = evaluate(state["extracted"])
+    section_scores, findings, documentation_completeness = evaluate(state["extracted"], raw_note=state.get("raw_note"))
     return {
         "section_scores": section_scores,
         "findings": findings,

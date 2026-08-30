@@ -104,6 +104,18 @@ def _random_extracted_note(rng: random.Random) -> ExtractedNote:
         chronic_condition_status="stable" if rng.random() < 0.35 else None,
         return_precautions="return if pain worsens" if rng.random() < 0.35 else None,
         patient_education=["education provided"] if rng.random() < 0.25 else [],
+        # Phase 7 (docs/LEARNING_LOG.md #23) -- same reasoning as the Phase 6
+        # fields above: without these, the 6 newly-automated rules that
+        # gate on them would score a constant 0 (or never apply) across
+        # every synthetic row, which is dead-weight noise for the model.
+        procedures=["biopsy"] if rng.random() < 0.20 else [],
+        referrals=["cardiology"] if rng.random() < 0.25 else [],
+        encounter_modality="telehealth" if rng.random() < 0.15 else ("in-person" if rng.random() < 0.60 else None),
+        discharge_condition="stable, improved" if rng.random() < 0.40 else None,
+        informed_consent="risks/benefits discussed, consent obtained" if rng.random() < 0.15 else None,
+        pain_reassessment="pain improved after treatment" if rng.random() < 0.25 else None,
+        patient_understanding_verified="patient verbalized understanding" if rng.random() < 0.20 else None,
+        telehealth_consent_location="consent obtained, patient at home" if rng.random() < 0.08 else None,
     )
 
 

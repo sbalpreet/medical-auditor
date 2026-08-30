@@ -49,6 +49,18 @@ condition is improving, stable, or worsening (e.g. "hypertension well controlled
 - "return_precautions" is a short string: the specific symptoms/circumstances that should \
 prompt the patient to return sooner than the routine follow-up (e.g. "return immediately if \
 pain worsens or recurs"). Leave null if the note only gives a vague instruction or none at all.
+- "discharge_condition" is a short string: the patient's stated condition at discharge/end \
+of encounter (e.g. "stable, improved"). "informed_consent" is a short string describing an \
+informed consent discussion (e.g. "risks/benefits of biopsy discussed, consent obtained") -- \
+only fill if a procedure occurred. "pain_reassessment" is a short string describing pain \
+AFTER treatment was given (e.g. "pain improved to 2/10 post-medication"). \
+"patient_understanding_verified" is a short string confirming the patient understood \
+education given (e.g. "patient verbalized understanding", "teach-back performed") -- distinct \
+from merely giving education. "encounter_modality" is a short string like "telehealth", \
+"in-person", or "phone" -- only fill if explicitly stated, never assume in-person. \
+"telehealth_consent_location" is a short string noting telehealth consent AND the patient's \
+location, only relevant if encounter_modality is telehealth. Leave any of these null if not \
+stated.
 - "medications", "diagnoses", "investigations", "treatment_plan", "medical_history", \
 "follow_up", "family_history", "social_history", "review_of_systems", "allergies", \
 "risk_factors", "examination_findings", "vitals", "lab_results", "imaging_results", \
@@ -100,7 +112,13 @@ Correct output:
   "referrals": [],
   "procedures": [],
   "return_precautions": "return sooner if experiencing frequent low blood sugars",
-  "patient_education": []
+  "patient_education": [],
+  "discharge_condition": null,
+  "informed_consent": null,
+  "pain_reassessment": null,
+  "patient_understanding_verified": null,
+  "encounter_modality": null,
+  "telehealth_consent_location": null
 }}
 """
 

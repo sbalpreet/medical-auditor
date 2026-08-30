@@ -26,7 +26,7 @@ from src.schemas import ComplianceFinding, ConsistencyFinding, SectionScore
 # so the feature space matches what evaluate() can actually populate on a
 # given note, same reasoning as always: don't feed the model a column that
 # can never carry real signal.
-_automated_ids = set(AUTOMATION_MAP) | _HPI_AUTOMATED_IDS
+_automated_ids = set(AUTOMATION_MAP) | _HPI_AUTOMATED_IDS | {"DQ-DONOTUSE-001"}
 _SECTION_NAMES = sorted({rule["section"] for rule in load_rules() if rule["rule_id"] in _automated_ids})
 
 FEATURE_NAMES = [

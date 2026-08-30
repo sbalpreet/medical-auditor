@@ -24,12 +24,22 @@ derived from this same rule set -- see PHASE_2_SCORING_NOTE.
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 from typing import Callable
 
 from src.schemas import ExtractedNote, SectionScore, ComplianceFinding
 
-RULES_CSV_PATH = Path(__file__).resolve().parent.parent / "data" / "guidelines" / "compliance_rules_full.csv"
+# Phase 7 (docs/LEARNING_LOG.md #23): the ACTIVE rule set is now
+# compliance_rules_active.csv -- a curated 46-rule file where every row
+# is automated, built by scripts/build_active_rules.py from the 39
+# already-working Phase 6 rules plus 7 newly researched ones (Joint
+# Commission / AMA / CMS standards this project hadn't drawn on before).
+# The original 258-rule compliance_rules_full.csv still exists as a
+# broader reference/citation library (only ~20% of it was ever checkable
+# from note text alone -- see its own AUTOMATION_MAP-era history in
+# LEARNING_LOG #22) but is no longer what the running system scores against.
+RULES_CSV_PATH = Path(__file__).resolve().parent.parent / "data" / "guidelines" / "compliance_rules_active.csv"
 
 
 def load_rules() -> list[dict]:
@@ -68,7 +78,35 @@ def _note_keyword_text(extracted: ExtractedNote) -> str:
     return " ".join(parts).lower()
 
 
+def _has_documented_severity(extracted: ExtractedNote) -> bool:
+    return any(s.severity for s in extracted.symptoms)
+
+
+def _looks_like_telehealth(extracted: ExtractedNote) -> bool:
+    modality = (extracted.encounter_modality or "").lower()
+    return any(kw in modality for kw in ["telehealth", "video", "virtual", "telemedicine"])
+
+
+# Structural gates (Phase 7, docs/LEARNING_LOG.md #23): unlike
+# _CONDITION_KEYWORDS above (which gates on a chief-complaint/diagnosis
+# keyword), these gate on whether a DIFFERENT field the note already
+# captured is non-empty -- e.g. CONSENT-001 only applies if `procedures`
+# is non-empty. This is the same "trigger must be independently
+# observable, not assumed" principle applied throughout this module, just
+# checking a structured field instead of a keyword.
+_STRUCTURAL_GATES: dict[str, Callable[[ExtractedNote], bool]] = {
+    "CONSENT-001": lambda e: bool(e.procedures),
+    "PAIN-REASSESS-001": lambda e: _has_documented_severity(e) and bool(e.treatment_plan),
+    "EDU-002": lambda e: bool(e.patient_education),
+    "TELE-001": lambda e: _looks_like_telehealth(e),
+    "MEDREC-001": lambda e: bool(e.referrals),
+}
+
+
 def _condition_applies(rule_id: str, extracted: ExtractedNote) -> bool:
+    gate = _STRUCTURAL_GATES.get(rule_id)
+    if gate is not None:
+        return gate(extracted)
     prefix = rule_id.split("-")[0]
     keywords = _CONDITION_KEYWORDS.get(prefix)
     if keywords is None:
@@ -154,17 +192,19 @@ def _evaluate_hpi_rules(extracted: ExtractedNote, rules_by_id: dict[str, dict]) 
 
 
 # ---------------------------------------------------------------------------
-# AUTOMATION_MAP: which of the CSV's 187 rules this module actually checks,
-# and how. rule_id -> a zero-argument-except-extracted callable returning
+# AUTOMATION_MAP: how each rule in compliance_rules_active.csv is actually
+# checked. rule_id -> a zero-argument-except-extracted callable returning
 # the (completeness, required_fields, present_fields) contract above.
-# Every rule_id NOT in this map (and not one of the 10 HPI rules handled
-# separately) is reported as "not yet automatable" -- see
-# NOT_AUTOMATABLE_REASONS for why, grouped by category rather than repeated
-# per rule.
+# Phase 7 (docs/LEARNING_LOG.md #23): unlike Phase 6's compliance_rules_full.csv
+# (258 rules, only 52 automated), the active CSV is curated so EVERY row
+# has an entry here (or is one of the 10 HPI rules / the 1 raw-text
+# abbreviation rule handled separately below) -- NOT_AUTOMATABLE_REASONS
+# still exists for robustness (any rule added later without a handler yet
+# falls through to it, reported honestly rather than silently skipped),
+# but is not expected to have real entries against the current active CSV.
 # ---------------------------------------------------------------------------
 AUTOMATION_MAP: dict[str, Callable[[ExtractedNote], tuple[float, list[str], list[str]]]] = {
     "CC-001": lambda e: _text_present(e, "chief_complaint"),
-    "CC-002": lambda e: _text_present(e, "chief_complaint"),
     "PFSH-001": _pfsh_any_area,
     "PFSH-005": lambda e: _list_nonempty(e, "medical_history"),
     "PFSH-006": lambda e: _list_nonempty(e, "family_history"),
@@ -174,7 +214,6 @@ AUTOMATION_MAP: dict[str, Callable[[ExtractedNote], tuple[float, list[str], list
     "MDM-006": lambda e: _list_nonempty(e, "investigations"),
     "MDM-007": lambda e: _any_of(e, ["lab_results", "imaging_results"]),
     "MDM-008": lambda e: _list_nonempty(e, "risk_factors"),
-    "GEN-004": lambda e: _text_present(e, "chief_complaint"),
     "GEN-007": lambda e: _list_nonempty(e, "risk_factors"),
     "PLAN-001": lambda e: _list_nonempty(e, "treatment_plan"),
     "PLAN-002": lambda e: _list_nonempty(e, "medications"),
@@ -182,7 +221,6 @@ AUTOMATION_MAP: dict[str, Callable[[ExtractedNote], tuple[float, list[str], list
     "PLAN-004": lambda e: _list_nonempty(e, "patient_education"),
     "MED-001": lambda e: _list_nonempty(e, "medications"),
     "MED-003": lambda e: _list_nonempty(e, "allergies"),
-    "DX-001": lambda e: _list_nonempty(e, "diagnoses"),
     "DX-004": lambda e: _text_present(e, "chronic_condition_status"),
     "FU-001": _followup_specific,
     "FU-002": lambda e: _text_present(e, "return_precautions"),
@@ -195,7 +233,41 @@ AUTOMATION_MAP: dict[str, Callable[[ExtractedNote], tuple[float, list[str], list
     "HTN-004": lambda e: _text_present(e, "chronic_condition_status"),
     "HTN-006": lambda e: _list_nonempty(e, "medications"),
     "DDX-001": lambda e: _list_nonempty(e, "differential_diagnosis"),
+    # Phase 7 (docs/LEARNING_LOG.md #23) -- 6 of the 7 newly researched
+    # rules; DQ-DONOTUSE-001 is handled separately below since it checks
+    # raw note TEXT, not a structured field (see _check_do_not_use()).
+    "DISCHARGE-001": lambda e: _text_present(e, "discharge_condition"),
+    "CONSENT-001": lambda e: _text_present(e, "informed_consent"),
+    "PAIN-REASSESS-001": lambda e: _text_present(e, "pain_reassessment"),
+    "EDU-002": lambda e: _text_present(e, "patient_understanding_verified"),
+    "TELE-001": lambda e: _text_present(e, "telehealth_consent_location"),
+    "MEDREC-001": lambda e: _list_nonempty(e, "medications"),
 }
+
+# The Joint Commission's official "Do Not Use" abbreviation list (DQ-DONOTUSE-001).
+# Patterns, not plain substrings, for two reasons: (1) trailing/missing
+# zeroes are numeric patterns, not words; (2) word-boundary matching avoids
+# flagging "U" or "MS" inside unrelated words. Known, flagged limitation:
+# "MS" is also the standard abbreviation for multiple sclerosis, a real
+# diagnosis -- this check can genuinely misfire on an MS diagnosis note,
+# same category of false-positive risk as this module's other keyword-based
+# heuristics (_CONDITION_KEYWORDS above). Not silently assumed reliable.
+_DO_NOT_USE_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\b\d+\s*U\b(?!nit)", re.IGNORECASE), "U (write 'units')"),
+    (re.compile(r"\bIU\b", re.IGNORECASE), "IU (write 'International Units')"),
+    (re.compile(r"\bQ\.?\s?D\.?\b", re.IGNORECASE), "QD/Q.D. (write 'daily')"),
+    (re.compile(r"\bQ\.?\s?O\.?\s?D\.?\b", re.IGNORECASE), "QOD/Q.O.D. (write 'every other day')"),
+    (re.compile(r"\bMSO4\b", re.IGNORECASE), "MSO4 (write 'morphine sulfate')"),
+    (re.compile(r"\bMgSO4\b", re.IGNORECASE), "MgSO4 (write 'magnesium sulfate')"),
+    (re.compile(r"\bMS\b"), "MS (ambiguous -- write 'morphine sulfate' or 'magnesium sulfate'; if this is Multiple Sclerosis, this is a known false positive, see docs/LEARNING_LOG.md #23)"),
+    (re.compile(r"\b\d+\.0\s*(mg|mcg|ml|g|units?)\b", re.IGNORECASE), "trailing zero (write '5 mg' not '5.0 mg')"),
+    (re.compile(r"(?<!\d)\.\d+\s*(mg|mcg|ml|g|units?)\b", re.IGNORECASE), "missing leading zero (write '0.5 mg' not '.5 mg')"),
+]
+
+
+def _check_do_not_use(raw_note: str) -> tuple[float, list[str], list[str]]:
+    violations = sorted({label for pattern, label in _DO_NOT_USE_PATTERNS if pattern.search(raw_note)})
+    return (0.0 if violations else 1.0), ["no banned abbreviations"], (violations if violations else ["no banned abbreviations"])
 
 # Rule_ids automated OUTSIDE AUTOMATION_MAP (handled specially, listed here
 # so coverage counting/reporting knows they're covered too).
@@ -231,11 +303,15 @@ def _not_automatable_reason(rule: dict) -> str:
 
 
 def automation_coverage() -> dict:
-    """Static (note-independent) summary of how much of the 187-rule CSV
-    this module actually evaluates -- used by scripts/slo_scorecard.py and
-    worth showing in the paper's methodology section directly."""
+    """Static (note-independent) summary of how much of the active rule
+    CSV this module actually evaluates -- used by scripts/slo_scorecard.py
+    and worth showing in the paper's methodology section directly. Against
+    compliance_rules_active.csv (Phase 7) this should read at or near
+    100% by construction; compliance_rules_full.csv's much lower coverage
+    (52/258) is the historical reason that file is no longer the active
+    source -- see docs/LEARNING_LOG.md #22 and #23."""
     rules = load_rules()
-    automated_ids = set(AUTOMATION_MAP) | _HPI_AUTOMATED_IDS
+    automated_ids = set(AUTOMATION_MAP) | _HPI_AUTOMATED_IDS | {"DQ-DONOTUSE-001"}
     automated = [r for r in rules if r["rule_id"] in automated_ids]
     not_automated = [r for r in rules if r["rule_id"] not in automated_ids]
     return {
@@ -247,10 +323,15 @@ def automation_coverage() -> dict:
     }
 
 
-def evaluate(extracted: ExtractedNote) -> tuple[list[SectionScore], list[ComplianceFinding], float]:
+def evaluate(extracted: ExtractedNote, raw_note: str | None = None) -> tuple[list[SectionScore], list[ComplianceFinding], float]:
     """
-    Runs every AUTOMATED, APPLICABLE rule in compliance_rules_full.csv
-    against one ExtractedNote. Same return contract as Phase 1-5:
+    Runs every AUTOMATED, APPLICABLE rule in compliance_rules_active.csv
+    against one ExtractedNote. `raw_note` is optional and only used by
+    DQ-DONOTUSE-001 (the one rule that scans the note's literal TEXT for
+    banned abbreviations, not a structured field) -- if omitted, that one
+    rule is simply skipped for this call rather than raising, since some
+    callers (tests, the synthetic ML dataset generator) don't have a raw
+    note to pass. Same return contract as Phase 1-6:
 
       section_scores -- one SectionScore per evaluated rule
       findings       -- one ComplianceFinding per rule that scored < 1.0
@@ -290,6 +371,10 @@ def evaluate(extracted: ExtractedNote) -> tuple[list[SectionScore], list[Complia
         rule_id = rule["rule_id"]
         if rule_id in _HPI_AUTOMATED_IDS:
             continue  # handled in the batch call below
+        if rule_id == "DQ-DONOTUSE-001":
+            if raw_note:
+                _record(rule, *_check_do_not_use(raw_note))
+            continue
         handler = AUTOMATION_MAP.get(rule_id)
         if handler is None or not _condition_applies(rule_id, extracted):
             continue
