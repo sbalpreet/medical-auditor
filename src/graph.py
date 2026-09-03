@@ -102,6 +102,20 @@ def extract_node(state: AuditState) -> AuditState:
         # first and no-ops if it's set, rather than LangGraph needing a
         # special "abort" primitive.
         return {"error": f"extraction_failed: {e}"}
+    except Exception as e:  # noqa: BLE001 -- deliberately broad, see comment below
+        # StructuredOutputError only covers the LLM responding with BAD
+        # CONTENT (call_structured's retries exhausted on invalid JSON).
+        # The other real failure mode this project has actually hit on
+        # local Ollama is the call itself failing outright -- a connection
+        # reset, a crashed runner subprocess -- even after call_model()'s
+        # own transient-failure retries are exhausted (see config.py's
+        # call_model() docstring). Without this, THAT kind of failure was
+        # an unhandled exception that propagated all the way to the API
+        # layer as a raw, generic "Internal Server Error" instead of a
+        # clear message. Same fatal/short-circuit treatment either way --
+        # extraction not completing is extraction not completing,
+        # regardless of which way it failed.
+        return {"error": f"extraction_failed (LLM call error, not a content/format issue): {e}"}
 
 
 @traceable(name="compliance")
@@ -131,13 +145,17 @@ def consistency_node(state: AuditState) -> AuditState:
     try:
         findings = consistency_agent.check(state["raw_note"])
         return {"consistency_findings": findings}
-    except StructuredOutputError as e:
+    except Exception as e:  # noqa: BLE001 -- deliberately broad, see extract_node's comment
         # Unlike extraction, a failed consistency check is NOT fatal --
         # it's a supplementary check, not something every downstream node
         # depends on. Degrade gracefully: proceed with zero contradictions
         # found, but leave a note explaining why, so the report doesn't
         # silently claim "no contradictions" when the truth is "we
         # couldn't check." finalize_node surfaces this via critic_notes.
+        # Broadened past StructuredOutputError for the same reason as
+        # extract_node: a raw LLM-call failure (connection reset, crashed
+        # Ollama runner) shouldn't crash the whole request when this
+        # branch is explicitly designed to degrade gracefully anyway.
         return {"consistency_findings": [], "consistency_error": str(e)}
 
 

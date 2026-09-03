@@ -879,3 +879,304 @@ API server for that to matter?**
 > thing as `models/risk_model.joblib` — a file on disk that a long-running
 > process reads once and then trusts, not something to expect hot-reloads
 > from without adding that machinery deliberately.
+
+---
+
+## Fixing (and failing to fix) two extraction bugs (§24)
+
+**Q: Your fix for the `discharge_condition` miss was "add a second
+few-shot example." Why would that work when the field was already
+described in the prompt's text instructions?**
+> A: Because the single existing example only ever showed
+> `discharge_condition` (and three other §23 fields) as `null` — the
+> model had literally never been shown what "fill this in" looks like
+> for those fields, only ever "leave it null." A text rule describing a
+> field and a worked example demonstrating it are different kinds of
+> signal to a small model; adding a second example that fills in exactly
+> the fields the first one always left empty gives it a positive
+> instance to pattern-match against, which a written rule alone doesn't.
+
+**Q: You built `_coerce_to_schema_shape()` to fix malformed model output
+instead of just improving the prompt further. The prompt already had an
+explicit rule against wrapping strings in objects — why add code instead
+of a stronger rule?**
+> A: Because the explicit rule already existed (§22: "Never use objects
+> like `{"name": ..., "value": ...}`") and the model violated it anyway,
+> under its own repair-retry, twice, on the same run. That's direct
+> evidence re-wording the instruction wasn't going to fix it. This
+> project's whole thesis (§0) is not to trust an LLM with a job it keeps
+> demonstrably failing at — that applies to output *formatting*
+> reliability exactly as much as it applies to compliance *judgment*.
+> Writing deterministic code that repairs the two shapes actually
+> observed is cheaper (no extra 150-200s LLM round-trip), more reliable,
+> and directly testable (`tests/test_llm_json.py`), where "try rewording
+> the prompt again" is none of those things.
+
+**Q: Why is `_coerce_to_schema_shape()` written generically against
+`model_cls.model_fields` instead of just special-casing the specific
+`ExtractedNote` fields you saw fail?**
+> A: Two reasons. First, `llm_json.py`'s whole existing design is one
+> shared helper for every agent needing structured output (extraction
+> today, consistency-checking too) — a fix hardcoded to `ExtractedNote`
+> would silently not protect `ConsistencyFinding`, which is exactly the
+> kind of place-specific patch this project has repeatedly found and
+> fixed elsewhere (e.g. `FEATURE_NAMES` breaking when the rule set grew,
+> §22). Second, `ExtractedNote` has grown three times already (8 → 26 →
+> 32 fields) — a hardcoded field list is a maintenance liability that
+> silently stops covering new fields, where introspecting
+> `model_fields` covers them automatically.
+
+**Q: You tried to fix `return_precautions` hallucinating text from a
+few-shot example, and it still hallucinated after two different prompt
+changes. Why report that as a finding instead of just continuing to
+iterate on the prompt until it worked?**
+> A: Because the second attempt is what makes this a real result instead
+> of an inconclusive one. The first fix (removing the leaking example's
+> literal phrase) plausibly could have just needed better wording. The
+> second attempt used maximally explicit wording — naming the exact
+> leaking phrase and forbidding it outright — and got byte-for-byte the
+> same hallucinated output. Two independent, differently-shaped attempts
+> failing identically is real evidence about the failure's nature (a
+> content-completion habit, not a wording gap), which is more valuable
+> for a paper's discussion section, honestly reported, than a quietly
+> abandoned third attempt would have been. It's the same discipline as
+> §15's ACS false positive and §18's DeepEval same-model-judge miss:
+> report what a real experiment showed, don't keep re-running it hoping
+> for a different answer.
+
+**Q: If prompting can't fix the `return_precautions` hallucination, what
+would?**
+> A: A deterministic grounding check, applied after extraction instead
+> of during it: check whether the extracted field's key words actually
+> appear in the raw note, and null the field out if they don't. This is
+> the same "don't trust the LLM's judgment, verify with code" principle
+> as `rules_engine.py`, and structurally the same idea as the Evidence
+> Agent's cosine-similarity retrieval — except grounding an *extraction*
+> against its source note, instead of grounding a *finding* against a
+> guideline corpus. Not built yet (see LEARNING_LOG's roadmap item 11) —
+> it's a real design decision (which fields, what overlap threshold,
+> whether to silently null or flag/log a dropped field) that deserves
+> its own verified pass, not a rushed addition under time pressure.
+
+**Q: Why did you accept a fix verified on exactly one real note, rather
+than running it against more of the 45 real notes before calling it
+done?**
+> A: Partly local-hardware cost (each real extraction call takes
+> 150-200s+ on this project's dev machine, see §14) and partly
+> consistency with how every other fix in this project has been handled
+> (§21's hallucination mitigation, §23's end-to-end verification) — one
+> real, honestly-reported round-trip, not zero, but also not pretending
+> that's the same as proof at scale. That's explicitly why LEARNING_LOG's
+> roadmap keeps "reseed all 45 real notes" (item 14) open and now frames
+> it as the real test of §24's fixes too, instead of letting a
+> single-note pass quietly stand in for full validation.
+
+---
+
+## Building the grounding check (§25)
+
+**Q: Your grounding check is "at least half the significant words must
+appear in the raw note." Why not use embeddings/cosine similarity, the
+way the Evidence Agent already does for guideline grounding elsewhere in
+this codebase?**
+> A: Deliberate simplicity, the same call made for the RAG corpus's
+> hand-rolled cosine similarity over a 10-item corpus instead of pulling
+> in FAISS. Embedding similarity is the right tool when you're ranking
+> semantically-similar-but-differently-worded passages against each
+> other (the Evidence Agent's actual job). Here the failure mode observed
+> was much cruder — literal fabricated vocabulary ("redness," "drainage")
+> that never appeared anywhere in the note at all — so a literal word-
+> presence check catches the actual problem directly, is instantly
+> explainable to a reviewer, needs no extra model call, and is trivially
+> unit-testable. Reaching for embeddings here would be solving a problem
+> this project doesn't actually have yet.
+
+**Q: You applied the grounding check to 9 specific fields, not every
+field on `ExtractedNote`. How did you decide which fields, and isn't
+that arbitrary?**
+> A: It's scoped to the fields that PARAPHRASE the note in the model's
+> own words (`return_precautions`, `discharge_condition`,
+> `clinical_reasoning`, `chronic_condition_status`, `informed_consent`,
+> `pain_reassessment`, `patient_understanding_verified`,
+> `encounter_modality`, `telehealth_consent_location`) — deliberately
+> excluding fields like `medications` or `vitals`, which the prompt
+> instructs to be copied close to verbatim from the note. A word-overlap
+> check makes sense against a field that's supposed to be a summary of
+> something explicitly stated; it would be close to meaningless against
+> a field that's already supposed to quote the note directly. It's an
+> honest, acknowledged limitation (LEARNING_LOG roadmap item 12) that
+> this line was drawn by judgment, not measurement, and that
+> `chief_complaint` — arguably also a paraphrase — isn't included yet.
+
+**Q: While verifying this fix, you found the model returning the exact
+same `return_precautions` phrase on THREE completely unrelated notes —
+a COPD discharge, a few-shot example, and a pediatric asthma admission.
+Doesn't that mean your grounding check is a band-aid over a much worse
+underlying problem?**
+> A: Yes, and that's said directly in §25, not glossed over. The
+> grounding check doesn't fix WHY the model does this (it looks like the
+> model anchored onto the second few-shot example's literal wording as a
+> template answer, rather than reasoning about each specific note) — it
+> only guarantees that whatever the model outputs for these fields either
+> traces back to the actual note or gets nulled. That's the right scope
+> for a symbolic guard rail: it doesn't need to explain or cure the LLM's
+> behavior, only bound the damage it can do to the final report. The
+> actual root-cause question — does removing concrete example wording
+> from the few-shot examples entirely reduce this copying behavior? — is
+> called out explicitly as untested, in LEARNING_LOG roadmap item 11, not
+> assumed solved because the symptom is now contained.
+
+**Q: How do you know your fix works, versus just moving the failure
+somewhere your test happened not to look?**
+> A: Three independent real LLM round-trips against three different real
+> notes, not one — the COPD note (twice, once bare and once with the
+> check active), and a second, unrelated pediatric asthma note chosen
+> specifically because it contains its own genuine return-precaution-
+> shaped sentence ("go to the ER if he got worse"), to check the false-
+> positive direction too (does the check wrongly null a real extraction?
+> it didn't get the chance to, because the model didn't extract that
+> sentence at all — itself a data point, reported honestly rather than
+> claimed as a clean true-positive test). Combined with `discharge_condition`
+> being correctly kept, un-dropped, on every single run in this section,
+> that's real (if limited-scale) evidence for both directions the check
+> needs to get right — not just the direction that happened to be the
+> original bug report.
+
+---
+
+## The full 45-note reseed (§26)
+
+**Q: You archived the old audit data instead of deleting it before
+reseeding. Why does that matter?**
+> A: The old 29 entries were scored under a rule set from two versions
+> ago (`§22`'s 8-field-era schema — no `discharge_condition` field even
+> existed yet) mixed with at least one ad-hoc test entry
+> (`phase7_test`). Mixing that into a "fresh" v3 reseed would have
+> silently corrupted the Analytics tab with incomparable data — the same
+> lesson `_ollama_lock`/model-caching bugs elsewhere in this project keep
+> teaching: stale state left lying around causes confusing failures
+> later. Archiving instead of deleting follows this project's own
+> general rule about not discarding state without understanding it
+> first — it cost nothing to keep, and it's a legitimate provenance
+> record of what the system used to say before this pass.
+
+**Q: The reseed found a note (`note_43`) that failed extraction
+completely, and it wasn't caught by the coercion layer you built in
+§24. Doesn't that mean §24 was insufficiently tested before being
+called done?**
+> A: It means §24 was tested against the one failure mode it had
+> actually seen, honestly labeled as verified on one note, not proven
+> at scale — see LEARNING_LOG's own roadmap item 14 explicitly flagging
+> this as open before the reseed ran. This is close to the ideal outcome
+> for that kind of honest scoping: the reseed was specifically run to
+> find exactly this kind of gap, and it did, on the very first attempt.
+> A coercion layer that already covered every possible malformation
+> before ever seeing one wouldn't be evidence of good engineering, it
+> would be evidence of not actually testing against reality — the same
+> philosophy behind writing `tests/test_llm_json.py`'s fixtures from
+> real failures instead of imagined ones.
+
+**Q: Explain the numbers: 13 of 44 notes had a field dropped by the
+grounding check, but `note_33` alone accounted for 5 of those drops.
+Why does that specific note matter more than the raw percentage
+suggests?**
+> A: Because it's evidence about WHEN the failure happens, not just how
+> often. Every other drop was one field on one note. `note_33` (a
+> psychiatric consult for attempted suicide) is about as far from either
+> few-shot example's content (a diabetes follow-up, a suture removal) as
+> any note in this corpus — and on exactly that note, the model didn't
+> produce one plausible-sounding guess, it reproduced content from BOTH
+> examples across five different fields at once. That's consistent with
+> a specific mechanism (falling back to memorized template content under
+> maximum distribution shift), not just generic noise, and it's the kind
+> of concrete anecdote a paper's discussion section can actually explain,
+> not just a percentage to report.
+
+**Q: You ran an experiment to test whether removing wording from the
+few-shot examples fixes the hallucination, and it "worked" for the field
+you edited but broke a different set of fields on the same test. Was
+this experiment a failure?**
+> A: No — it's exactly the useful outcome an honest experiment can
+> produce, even though it isn't the fix everyone would have preferred.
+> Before this: two prompt interventions had failed to stop
+> `return_precautions` specifically. This experiment answers a sharper
+> question — is the problem THIS FIELD'S wording, or something more
+> general about the model's behavior under distribution shift — and gets
+> a clear answer: general. That's more useful to know than "the fix
+> didn't work," because it tells you where NOT to keep spending effort
+> (further per-field prompt tweaks) and validates where effort already
+> went (the grounding check, which caught the new failures too, on the
+> very same run). A negative result that narrows the hypothesis space is
+> not a wasted experiment.
+
+**Q: After four failed prompt-level attempts, why not just remove the
+few-shot examples entirely instead of maintaining the grounding check as
+a permanent guard rail?**
+> A: Because the two things fix different, independent problems.
+> Removing the examples would plausibly bring back §23's original bug —
+> `discharge_condition` (and similar fields) coming back null even when
+> explicitly stated, because the model would never have seen a positive
+> instance of any of these fields being filled in. The grounding check
+> doesn't have that tradeoff: it only removes a value that ISN'T
+> supported by the note, so keeping richer few-shot examples (which help
+> genuine recall) while also keeping the grounding check (which catches
+> what those same examples cause the model to over-generate) plays to
+> each mechanism's strength instead of trading one failure mode for the
+> other.
+
+---
+
+## A real 500 from the live dashboard (§27)
+
+**Q: A user got "Internal Server Error" through your dashboard. Your
+first move was to re-run the exact same note directly through
+`run_audit()`, bypassing the API and UI entirely. Why start there instead
+of reading the code for bugs?**
+> A: Because a generic 500 could mean two very different things — a
+> reproducible bug in the pipeline's logic, or a one-off environmental
+> hiccup (this project's local Ollama setup has documented connection
+> flakiness since §14) — and those need completely different fixes.
+> Reproducing first, with the EXACT input, is what tells you which one
+> you're dealing with before you spend time on the wrong one. It came
+> back clean, which was itself useful evidence: the note's content wasn't
+> the cause, which pointed straight at a transient failure instead of a
+> logic bug.
+
+**Q: If your reproduction succeeded, what was actually left to fix?**
+> A: The reproduction answered "is this input broken" (no), not "is the
+> system's error HANDLING correct" (it wasn't). Reading `extract_node`/
+> `consistency_node` with that question in mind found a real gap: both
+> only caught `StructuredOutputError` — the LLM producing bad JSON — not
+> the LLM call failing outright (a connection reset, a crashed runner),
+> which is a documented, different, real failure mode on this exact local
+> setup. That gap exists and is provably wrong regardless of whether it's
+> what actually happened in the user's specific request — a raw
+> `ConnectionError` from `llm.invoke()` unquestionably was not being
+> caught by an `except StructuredOutputError` clause, by definition.
+
+**Q: You said you couldn't confirm the original root cause. Isn't
+shipping a fix without confirming the root cause just guessing?**
+> A: No — it's fixing a real, demonstrated defect (too-narrow exception
+> handling) that's independently worth fixing whether or not it's what
+> caused this specific incident. The honest framing in LEARNING_LOG says
+> exactly this: the fix closes a real gap, it doesn't claim to have
+> proven what caused the one event that surfaced it. That distinction
+> matters — claiming root-cause certainty you don't have would be a
+> worse mistake than fixing a real bug and saying plainly that its
+> connection to this one incident is a strong hypothesis, not a
+> confirmed fact.
+
+**Q: Both `extract_node` and `consistency_node` got the same fix
+(catch `Exception`, not just `StructuredOutputError`), but they handle
+the failure differently — one is fatal, one degrades gracefully. Why the
+same exception-handling fix for two different behaviors?**
+> A: Because the fix is orthogonal to the behavior. Each node already had
+> the RIGHT response designed in for its own role in the pipeline —
+> extraction failing is fatal because nothing downstream has data to work
+> with; consistency failing is recoverable because it's a supplementary
+> check. The bug was never which behavior each node chose, it was that
+> both nodes' `except` clause was narrower than the real set of ways an
+> LLM call can fail. Widening both to `Exception` just means every real
+> failure now reaches the correct, already-existing behavior for that
+> node, instead of only the one specific failure type (`StructuredOutputError`)
+> this project had happened to test against first.

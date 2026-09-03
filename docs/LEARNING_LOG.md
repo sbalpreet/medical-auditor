@@ -1423,6 +1423,379 @@ this session (that reseed takes hours) -- an open item, not a claimed fix.
 
 ---
 
+## 24. Chasing the two known extraction bugs — one real fix, one real negative result
+
+§22 and §23 both ended with open, unfixed extraction bugs (roadmap items 10/11):
+`return_precautions` sometimes leaking the diabetes few-shot example's exact wording,
+and real notes occasionally failing schema validation outright. This section is the
+promised "actually go back and fix these, then re-verify" pass -- and it produced one
+genuine fix, plus one genuine negative result that's more interesting than a fix would
+have been.
+
+**Fix #1 (verified): the `discharge_condition` miss.** §23 found a real note
+explicitly stating "Discharge condition: stable, chest pain resolved" that the
+extraction agent left null. Looking at `extraction_agent.py`'s one worked example, the
+cause was obvious in hindsight: `discharge_condition` (and every other §23 field --
+`informed_consent`, `pain_reassessment`, `patient_understanding_verified`) only ever
+appeared as `null` in the prompt's single example. The model had never been SHOWN what
+"fill this field in" looks like for any of them -- only ever "leave it null." Standard
+few-shot fix: added a second worked example (a suture-removal note) where all four of
+those fields are genuinely filled in, so the model has seen both states for each field
+at least once. Verified on a real, unmodified note from `data/sample_notes/`
+(`note_24_..._copd_discharge_summary.txt`, which independently states "DISCHARGE
+CONDITION: Guarded."): `discharge_condition` came back `'Guarded'`, correctly, across
+three separate re-runs later in this same section. This is the cleanly-fixed half of
+this section.
+
+**Fix #2 (verified, and bigger than expected): a deterministic repair layer for
+structurally-malformed output.** Testing fix #1 against that real COPD note first hit
+a completely different, unrelated failure: `call_structured()` exhausted all 3 retries
+with validation errors like `medical_history.0: Input should be a valid string
+[input_value={'name': 'COPD'}]` and `allergies: Input should be a valid list
+[input_value=None]`. This is exactly the "nested-object confusion" §22 already named
+as its most common failure mode, now actually caught in the act. The instinct is to
+fix this with more prompt wording -- but §22 already had an explicit rule ("Never use
+objects like `{"name": ..., "value": ...}`") and the model ignored it anyway, under
+retry, twice. Re-prompting a small local model to be more disciplined about exact
+output shape is exactly the kind of task this project's whole architecture (see §0)
+says not to trust an LLM with.
+
+So instead: `src/llm_json.py` gained `_coerce_to_schema_shape()`, a **deterministic
+repair pass that runs between `json.loads()` and `model_validate()`**. It walks
+`model_cls.model_fields` (via Python's own `typing.get_origin`/`get_args`, not a
+hardcoded field list) and fixes exactly two recoverable shape mistakes: a `list[str]`
+field that got a list of dicts (flattened to strings, preferring a `"name"` key if
+present) or a bare `null` (coerced to `[]`), and a scalar `str | None` field that got a
+list instead of a string (joined). It recurses into nested models (`symptoms:
+list[Symptom]`) so the same two fixes apply inside them too. Anything NOT one of these
+two shapes still falls through to the existing repair-prompt retry, unchanged.
+
+**Why this belongs in `llm_json.py`, not `extraction_agent.py`.** This file's own
+docstring already states its design point: one shared "ask for structured JSON" helper
+used by every agent that needs one (today: extraction and consistency). Writing the
+coercion generically against `model_cls`'s own field types, instead of an
+`ExtractedNote`-specific fix, means `consistency_agent.py`'s `ConsistencyFinding` gets
+the same protection automatically -- verified directly in
+`tests/test_llm_json.py::test_shared_helper_also_protects_consistency_agent_schema`,
+not just asserted in a comment.
+
+**Concept: this is a "coercion" or "output-normalization" layer, and it's the same
+neuro-symbolic principle as `rules_engine.py`, aimed at a different problem.**
+`rules_engine.py` uses deterministic code because you can't trust an LLM to *decide*
+reliably. This uses deterministic code because you can't trust an LLM to *format*
+reliably either, once retrying with a sterner instruction has already failed once.
+Both are instances of the same underlying lesson: when a small local model
+demonstrably won't follow an instruction no matter how it's phrased, the fix is to
+stop asking and write code that handles the output it actually produces.
+
+**Testing philosophy note.** `tests/test_llm_json.py` uses the *exact* malformed JSON
+shapes captured from the real failed run above (`{"name": "COPD"}`,
+`"allergies": null`, `"associated_symptoms": ["respiratory secretions"]`) as regression
+fixtures, not invented edge cases -- the same "test against a bug you actually saw,
+not a bug you imagine" discipline as `test_pipeline.py`. All 8 new tests run in
+~11 seconds with no LLM call, alongside the existing 17 (25 total, all passing).
+
+**Non-fix (an honest negative result): `return_precautions` still hallucinates.**
+This is the one worth remembering. After adding the second example, the SAME COPD
+note (which says nothing at all about return precautions -- it only gives a follow-up
+appointment) came back with `return_precautions: 'return immediately if increasing
+redness, drainage, or fever'` -- copied nearly verbatim from the NEW example's return
+precaution, not the old diabetes one. Fixing the diabetes-example leakage didn't fix
+leakage; it just moved the source of the leaked text to whichever example happens to
+be structurally closest to the real note (a discharge-flavored note pattern-matching
+onto the discharge-flavored example). A second attempt made the instruction maximally
+explicit -- naming the exact leaking phrase and forbidding it by name ("Do not invent
+... about redness/drainage/fever ... unless the note actually states it") -- and
+re-ran on the identical note. **It hallucinated the identical phrase again, word for
+word.** Two independent, differently-worded prompt interventions, zero effect on this
+failure mode. Reported here as a real, resistant negative result, the same standard as
+§15's ACS false positive and §18's DeepEval same-model-judge miss -- not quietly
+dropped because it didn't work.
+
+**Why more prompt engineering is probably the wrong next move, and what would likely
+actually work.** Two failed, differently-shaped attempts at the same fix is reasonable
+evidence this isn't a wording problem -- a 3B local model doing next-token completion
+on a discharge-summary-shaped note appears to complete "return precautions" the way
+discharge summaries statistically tend to look, regardless of what this specific note
+says. That's a content-hallucination failure, not a formatting failure, so it's not
+fixable the same way #2 above was. The architecturally consistent next step (not done
+in this section -- a real design decision for a future session, not a quick add) would
+be a deterministic **grounding check**: after extraction, verify that a hallucination-
+prone free-text field's key words actually appear somewhere in the raw note text, and
+null the field out if they don't. That is exactly `rules_engine.py`'s "don't trust the
+LLM's judgment, check it with code" principle, and the Evidence Agent's cosine-
+similarity grounding, both applied to a new place: not "is this finding well-supported
+by a guideline," but "is this EXTRACTION actually supported by the note it claims to
+be extracted from." Left as a concrete, named roadmap item below rather than
+implemented under time pressure and asserted safe without another real verification
+round-trip.
+
+**One more honest data point: this model's "temperature 0.0" isn't fully
+deterministic run-to-run.** Across the three re-runs on the identical note in this
+section, `treatment_plan` came back populated once and empty once, with no code change
+between those two runs -- a small reminder that even at temperature 0.0, this specific
+local Ollama setup shows some non-determinism (sampling implementation details,
+possibly numerical nondeterminism in the GPU kernels), so a single passing re-run is
+weaker evidence than it would be against a fully deterministic system. Worth keeping
+in mind when reading "verified on one real run" claims throughout this log, including
+this section's own `discharge_condition` result (re-confirmed three times specifically
+because of this).
+
+---
+
+## 25. Building §24's proposed fix: a deterministic grounding check
+
+§24 ended with a specific, named recommendation for the `return_precautions`
+hallucination it couldn't fix by prompting: check whether the extracted phrase's
+words actually appear in the raw note, and drop it if they don't. This section is
+building that, in the very next working session rather than leaving it as a
+roadmap bullet -- and it turned up something worse than §24 already knew.
+
+**What got built.** `extraction_agent.py` gained three small pieces: a hand-rolled
+stopword list and `_significant_words()` (lowercase words over 3 letters, minus
+stopwords -- no NLP library, same "keep it simple" call as this project's
+hand-rolled RAG cosine similarity), `_is_grounded(value, raw_note, threshold=0.5)`
+(at least half of a phrase's significant words must appear literally in the raw
+note), and `_drop_ungrounded_fields()`, which runs this check against the 9
+free-text fields that PARAPHRASE the note (`return_precautions`,
+`discharge_condition`, `clinical_reasoning`, `chronic_condition_status`,
+`informed_consent`, `pain_reassessment`, `patient_understanding_verified`,
+`encounter_modality`, `telehealth_consent_location`) -- deliberately not applied to
+list fields like `medications`, which mostly copy note text near-verbatim and
+weren't the fields observed hallucinating. `extract()` now calls this before
+returning. This is `rules_engine.py`'s core principle -- verify with deterministic
+code, don't trust the LLM's own judgment -- aimed at a new target: is this
+EXTRACTION actually grounded in the note it claims to summarize, not just is this
+FINDING grounded in a guideline (the Evidence Agent's job).
+
+**A genuinely worse finding than §24 reported: the model isn't hallucinating
+occasionally, it's returning the exact same memorized phrase regardless of note
+content.** Verifying the fix meant running it against real notes again. The first
+(the same COPD note from §24) reproduced the identical hallucinated phrase a
+THIRD time, byte for byte: `'return immediately if increasing redness, drainage,
+or fever'` -- word for word the return precaution from `extraction_agent.py`'s
+second few-shot example. Wanting to also confirm the check doesn't over-null a
+genuine extraction, a second real note was tried
+(`note_19_emergency_room_reports_asthma_in_a_5_year_old.txt`, which contains its
+own real return-precaution-shaped sentence: "They told to go to the ER if he got
+worse"). The model did not extract anything resembling that sentence. It returned,
+verbatim, the EXACT SAME hallucinated phrase about redness/drainage/fever again --
+on a pediatric asthma ER note with no wounds, no procedures, and no mention of
+skin findings anywhere. Three real notes, three completely different clinical
+contexts (a COPD discharge, a laceration-repair follow-up used only as a few-shot
+example, and a pediatric asthma admission), and this local 3B model produced
+`return_precautions` as this one fixed string every single time it wasn't null.
+That's not occasional hallucination under uncertainty -- it looks like the model
+anchored hard on the second few-shot example's exact wording as a template answer
+for this field, regardless of what the actual note said. **The deterministic
+grounding check caught and dropped it correctly all three times** (confirmed by
+the `[extraction_agent] dropped ungrounded field ...` console line each run), which
+is the actual point of building it: it doesn't need to know WHY the model
+hallucinates, only that this specific phrase doesn't trace back to this specific
+note.
+
+**What this changes about how to read §24's "add more few-shot examples" fix
+in general.** §24's `discharge_condition` fix (adding a second worked example) is
+still independently verified correct (`'Guarded'`, pulled from the real note, kept
+across every run in this section too -- the grounding check's true-positive side,
+confirmed each time it correctly did NOT drop this field). But this section's
+finding complicates the LESSON from that fix: adding a worked example taught the
+model discharge_condition CAN be filled in, which helped -- but for
+`return_precautions`, which already had a worked example in the ORIGINAL single-
+example prompt, adding a second worked example seems to have made copying worse,
+not better, by giving the model a second concrete, well-formed answer to
+pattern-match onto instead of reasoning from the actual note. Worth remembering
+for future prompt changes to this project: one worked example per field isn't
+automatically safer than none, if what the model does with an example is copy it
+rather than generalize from it.
+
+**Verification standard applied here.** `tests/test_extraction_agent.py` (6 tests)
+pins the exact real hallucinated phrase and the exact real COPD note as regression
+fixtures -- including one test (`test_word_present_only_via_negation_still_counts_as_grounded_a_known_limitation`)
+that deliberately locks in a known blind spot (the note says "denied fever"; the
+literal word "fever" is present, which this word-overlap heuristic can't tell
+apart from a genuine positive mention) rather than silently ignoring it. 38/38
+tests pass. Three separate real LLM round-trips (not one) verified the actual
+behavior against actual model output before this was called done, following the
+same standard §24 set for itself.
+
+---
+
+## 26. The full 45-note reseed: two more real bugs, real scale numbers, and the
+few-shot experiment's actual answer
+
+§25 ended with roadmap item 14 (reseed all 45 real notes under v3) explicitly framed
+as the real test of §24's and §25's fixes at scale. This section is that reseed,
+plus the follow-up experiment §25 proposed (strip concrete `return_precautions`
+wording from the few-shot examples) -- run back to back, because the reseed itself
+surfaced two more bugs worth fixing before calling any of this done.
+
+**The reseed itself: 45/45 notes audited, real SLO numbers.** `storage/audits.jsonl`
+(29 stale pre-v3 entries archived to `storage/audits_pre_v3_archive_*.jsonl` first,
+not deleted) now holds all 45 real notes scored under the v3 rule set plus today's
+fixes: 43 HIGH / 2 MEDIUM / 0 LOW, mean `compliance_score` 39.7 (range 16.1-65.9).
+Re-running `scripts/slo_scorecard.py` against this fresh data: **AUDIT-007/AUDIT-010
+still FAIL** (198.0s for one real audit, essentially unchanged from §22's 209.4s --
+the rule-set changes since then didn't move the number that matters for latency,
+because latency is dominated by LLM call count/context size, not rule count).
+**AUDIT-008/009 still FAIL, 98%** human-review-triggered (down fractionally from
+§22's reported 100%, but nowhere near the 20% target) -- real, if unsurprising,
+confirmation that swapping WHICH rules apply (52 broad ones -> 46 curated ones)
+doesn't by itself fix a threshold that was never calibrated against either rule
+set's real score distribution. Answers roadmap item 8's open question directly:
+recalibration is still needed, and it's not something a rule-set change fixes as a
+side effect.
+
+**Two more real extraction bugs found DURING the reseed, not before it -- exactly
+the point of actually running something at scale instead of trusting a one-note
+verification.** `note_43_general_medicine_female_exam_ros` failed extraction
+outright (all 3 retries exhausted): the model returned a bare object where
+`review_of_systems`/`vitals` wanted a list of strings (`"vitals": {"Blood pressure":
+"...", "Respiratory rate": "..."}` -- a dict, not even a list of dicts, a shape
+§24's coercion layer didn't cover). Separately, `note_42` returned the literal
+STRING `"None"` for `return_precautions` instead of JSON null. Both are small,
+targeted additions to `llm_json._coerce_to_schema_shape()`: a bare dict for a
+`list[str]` field becomes one list item per key (`f"{k}: {v}"`), and any string
+value that's just the word "none"/"null"/"n/a" (case-insensitive) on a string-
+scalar field becomes real `None`. Re-running `scripts/seed_remaining.py` afterward
+picked up exactly the 1 missing note (its resumption design, built back in §20,
+paid for itself immediately here) and it passed cleanly. 4 new regression tests
+(`tests/test_llm_json.py`) pin both exact payloads -- 41 tests total, all passing.
+
+**The grounding check, exercised at real scale for the first time: it fired on 13
+of the 44 notes in the main reseed run (~30%), overwhelmingly on
+`return_precautions`** (12 of those 13; `note_17` and `note_33` each had a second
+field dropped too, `pain_reassessment`). That is a MUCH higher real hallucination
+rate than the "3 notes tested" evidence in §25 suggested -- 3-for-3 was already bad,
+but 30% of an actual 44-note corpus is a genuinely serious number for a compliance
+tool to have been silently reporting before this check existed. **The single most
+telling result: `note_33` (an attempted-suicide psychiatric consult) came back with
+FIVE separate fields dropped at once** -- `chronic_condition_status` ("type 2
+diabetes well controlled"), `discharge_condition`, `informed_consent`,
+`pain_reassessment`, and `return_precautions`, every one of them lifted verbatim
+from one or the other few-shot example, on a note with no diabetes, no procedure,
+and no wound care anywhere in it. That's not "occasionally invents a plausible
+detail" -- that's the model, faced with a note maximally unlike either worked
+example, echoing BOTH examples' complete answer sets rather than reasoning about
+this note at all. Every one of these 18 total drops across the corpus was caught
+and never reached a report.
+
+**The follow-up experiment §25 proposed: does removing concrete
+`return_precautions` wording from the few-shot examples help?** Both examples were
+edited to state their note explicitly gives no return precaution and leave
+`"return_precautions": null` in their own output (previously: example 1 filled it
+with a diabetes-specific phrase, example 2 with the redness/drainage/fever phrase
+that had leaked repeatedly). Verified against the two notes with the clearest prior
+history: the same COPD note from §24/§25 (hallucinated the redness/drainage/fever
+phrase on every one of its 3 prior real runs) and the pediatric asthma note from
+§25 (hallucinated it too). **Result: `return_precautions` came back correctly
+`null` on BOTH re-tests -- 2 for 2, a real improvement for that one field** (with
+`discharge_condition` still correctly `'Guarded'` on the COPD note, confirming the
+edit didn't regress the thing §24 fixed).
+
+**But the SAME asthma note, in the SAME run that fixed `return_precautions`, dumped
+FIVE OTHER fields verbatim from the few-shot examples** --
+`chronic_condition_status`, `discharge_condition`, `informed_consent`,
+`pain_reassessment`, `patient_understanding_verified` -- an almost exact repeat of
+`note_33`'s pattern from the reseed, on the very run meant to test whether editing
+the examples helped. **This is the actual answer to the experiment, and it's not
+the hoped-for one**: removing `return_precautions`'s literal wording stopped THAT
+field from being copied, but the model's underlying habit -- echo a whole few-shot
+answer block when the real note is far enough outside either example's pattern --
+simply surfaced through different fields instead. This is the fourth time in two
+sessions (§24's diabetes-phrase fix moved the leak to example 2's phrase; §25's
+"forbid the exact phrase" fix didn't stop it either; now removing the phrase
+entirely moved it to five different fields) that a prompt-level intervention
+addressed its specific symptom while leaving the underlying behavior intact enough
+to reappear somewhere else. Four independent attempts landing on the same shape of
+result is no longer "inconclusive" -- it's a real, replicated finding: this
+particular small local model's tendency to fall back on few-shot template content
+under distribution shift is not something prompt wording controls, at least not
+with the interventions tried so far.
+
+**What this settles, for now.** The grounding check (§25) is not a stopgap next to
+a "real" prompt fix still to be found -- across four attempts and two real test
+batches (3 hand-picked notes in §25, the full 44-note reseed here), it is the ONLY
+intervention that has actually stopped every one of these hallucinations from
+reaching a report, regardless of which field they showed up on. The practical
+conclusion for this project going forward: keep improving the grounding check
+(extend its field coverage, validate/tune its threshold against more real data --
+already tracked as roadmap item 12) rather than spending more sessions on few-shot
+wording changes for this specific failure mode. The few-shot examples are still
+worth keeping for what §24 showed they're good at (teaching the model a field CAN
+be filled in, which fixed the genuine `discharge_condition` miss) -- just not
+trusted, on this evidence, to control what the model does when a note doesn't
+match them.
+
+---
+
+## 27. A real 500 from the live dashboard: a gap in error handling, not a
+content bug
+
+Found live, through the dashboard the user was demoing with, not through a
+planned test: pasting a real chest-pain note into "Run New Audit" returned
+"Audit failed: Internal Server Error" -- a generic, unhelpful message, not
+one of this project's own clear error strings.
+
+**First step: reproduce, don't guess.** Running the EXACT same note text
+directly through `run_audit()` (bypassing the dashboard/API entirely)
+succeeded cleanly -- `compliance_score=49.7`, `risk_level=HIGH`, no error.
+That's an important, honest data point on its own: the note's content
+wasn't the cause, so whatever the user hit was almost certainly a one-off
+transient failure, not a reproducible logic bug -- most likely the local
+Ollama flakiness this project has documented since §14 (a crashed runner
+subprocess, a connection reset), which `call_model()` already retries
+twice but can still exhaust and re-raise.
+
+**But reading the code to check that theory surfaced a real, provable gap
+regardless of what actually happened in that one request.** `extract_node`
+and `consistency_node` (`src/graph.py`) each wrap their one LLM call in a
+`try`/`except StructuredOutputError` -- which only covers the LLM
+responding with BAD CONTENT (`call_structured()`'s own retries exhausted on
+invalid JSON). It does NOT cover the call itself failing outright: a
+connection reset, a crashed Ollama runner, anything `call_model()`'s own
+retries don't recover from. That's a real, different failure mode this
+project's `config.py` already documents as observed on this hardware --
+and until now, hitting it meant an unhandled exception propagating all the
+way up through LangGraph's `invoke()`, `run_audit()`, and the FastAPI
+endpoint, surfacing as a raw, generic 500 with no useful message. Exactly
+what the screenshot showed.
+
+**The fix: broaden both except clauses to `Exception`, not just
+`StructuredOutputError`.** Both nodes already have the RIGHT degradation
+behavior designed in -- `extract_node` treats any extraction failure as
+fatal (short-circuits the graph via `state["error"]`, exactly the same
+whether the failure was bad content or a dead connection); `consistency_node`
+already treats a failed check as non-fatal and degrades gracefully
+(`consistency_findings: []` plus a `consistency_error` note the report
+surfaces later). The bug was never the DESIGN of that handling -- it was
+that the `except` clause was narrower than the real set of ways an LLM call
+can fail. Widening it to `Exception` means every failure mode now gets the
+graceful treatment the code already knew how to do, not just the one this
+project happened to test against first (structured-output validation).
+
+**Concept: this is the same class of mistake as catching the wrong
+exception type in any language -- "worked in my tests" isn't the same as
+"handles the failure modes that exist in production."** `StructuredOutputError`
+was the ONLY failure this project had deliberately engineered and tested
+for (§20's schema-echo bug, §22/23/24's malformed-shape bugs). A live user
+hitting a different, real failure mode this session's testing hadn't
+happened to trigger is exactly why "verified on N real notes" throughout
+this log has always been phrased as evidence, not proof -- see §26's own
+closing paragraph on this. Two new regression tests
+(`tests/test_graph.py`, using `monkeypatch` to simulate a raw
+`ConnectionError` with no LLM call needed) pin this down for both nodes.
+43 tests total, all passing.
+
+**What this does NOT fix.** Whatever specific transient event caused the
+ORIGINAL failure is still unknown and unreproduced -- this section fixes
+the (real, provable) gap in how any such failure is handled, not a
+confirmed root cause of that one incident. If it recurs, the actual
+Python traceback in the terminal running `uvicorn` (not the dashboard's
+generic error banner) is the next real diagnostic step, not another guess.
+
+---
+
 ## What's next
 
 Done:
@@ -1442,44 +1815,83 @@ Done:
    `scripts/build_active_rules.py`, is now the rule engine's live source
    -- 100% automated, 7 new rules researched from Joint Commission/AMA/CMS
    sources this project hadn't cited before.
+6. ~~Fix the `discharge_condition` extraction miss (§23) and the
+   nested-object/null-list extraction reliability regression (§22)~~ —
+   see §24. A second few-shot example (`extraction_agent.py`) fixed the
+   first; a new deterministic repair layer, `llm_json._coerce_to_schema_shape()`,
+   fixed the second and is verified with 8 fast regression tests
+   (`tests/test_llm_json.py`) built from the exact malformed shapes a
+   real run produced.
+7. ~~Build a deterministic grounding check for hallucination-prone
+   free-text fields~~ — see §25. `extraction_agent.py`'s
+   `_is_grounded()`/`_drop_ungrounded_fields()` catch and null out a
+   `return_precautions` value whose words don't trace back to the raw
+   note. Verified across 3 separate real notes (the model produced the
+   IDENTICAL hallucinated phrase on all 3, regardless of content -- see
+   §25 -- and the check correctly dropped it every time) plus 6 fast
+   regression tests (`tests/test_extraction_agent.py`).
+8. ~~Fix two more real extraction shape bugs found by the full reseed
+   (a bare object where `list[str]` was wanted, and the literal string
+   "None" instead of JSON null)~~ — see §26. `llm_json._coerce_to_schema_shape()`
+   extended; `note_43` (a hard extraction failure before this fix) now
+   passes cleanly. 4 new regression tests.
+9. ~~Reseed all 45 real notes under rule set v3 + all of today's fixes~~
+   — see §26. `storage/audits.jsonl` fully reseeded (43 HIGH/2 MEDIUM/0
+   LOW, mean `compliance_score` 39.7); old pre-v3 data archived to
+   `storage/audits_pre_v3_archive_*.jsonl`, not deleted.
+   `scripts/slo_scorecard.py` re-run with real current numbers:
+   AUDIT-007/010 still FAIL (198.0s, essentially unchanged from §22's
+   209.4s), AUDIT-008/009 still FAIL (98% human-review rate, down only
+   fractionally from §22's 100%).
+10. ~~Answered: does removing concrete return-precaution wording from the
+    few-shot examples stop the hallucination? (previously item 11)~~ —
+    see §26. Yes, for that specific field, on both real notes re-tested.
+    No, for the underlying behavior -- the SAME test run that fixed
+    `return_precautions` produced FIVE other fields hallucinated
+    verbatim from the few-shot examples instead. Four independent
+    prompt-level attempts across two sessions have now hit the same
+    wall; the grounding check (§25), not prompt wording, is the
+    intervention that has actually worked every time it's been tried.
 
 Not yet built:
-6. **Retrain `src/ml/` on real feedback** once `storage/feedback.jsonl`
+7. **Retrain `src/ml/` on real feedback** once `storage/feedback.jsonl`
    has accumulated enough real reviewer verdicts to be worth training on.
-7. **Recalibrate provisional thresholds** (`risk_level_for()`,
+8. **Recalibrate provisional thresholds** (`risk_level_for()`,
    `critic_agent.decide()`'s escalation floors, `triage.needs_review()`'s
    flagging rules) against real reviewer agreement rates instead of
    hand-picked defaults -- §22's SLO scorecard makes this more urgent,
    not less: 100% of 44 real audits triggered human review under the
    52-rule set; worth re-measuring against the new 46-rule set (§23) too,
    since it's a different (not simply larger) rule set.
-8. **Re-run §15/§16/§18's specific findings against the new real data.**
+9. **Re-run §15/§16/§18's specific findings against the new real data.**
    Those sections' concrete evidence (the ACS false positive, the
    rule/ML disagreement, the DeepEval same-model-judge miss) all came from
    the 5 synthetic notes, now archived at `data/synthetic_examples/`. The
    45 real notes haven't been checked yet for whether the same failure
    patterns recur, get worse, or don't appear at all — that's a real,
    open question now that real data exists to ask it against.
-9. **Strengthen the "is this a clinical document" check.** §21's mitigation
-   (a prompt rule) measurably helped on the one hallucination case found,
-   but isn't proven against ambiguous inputs (a document that mentions
-   health only in passing). A more robust version might need a second,
-   independent signal beyond "does the LLM think this is empty" -- worth
-   revisiting once more real uploads (not just hand-picked test cases)
-   have gone through it.
-10. **Fix the `return_precautions` few-shot leakage bug found in §22 --
-    and the NEW `discharge_condition` extraction miss found in §23.**
-    The leakage bug hasn't been re-verified as fixed. The §23 miss is
-    freshly found: `discharge_condition` wasn't extracted on a real note
-    that explicitly stated it. Both need the same treatment as §21's
-    hallucination fix -- a targeted change, then an actual re-run to
-    confirm it helped, not assumed.
-11. **Fix the extraction reliability regression from §22** (real notes
-    failing structured-output validation at a much higher rate than the
-    old 8-field schema) -- §23 added 6 more optional fields without
-    addressing this, on the reasoning that they're simple flat strings,
-    not the nested-object confusion that caused most §22 failures, but
-    that's untested against the full 45-note set, not confirmed safe.
+10. **Strengthen the "is this a clinical document" check.** §21's mitigation
+    (a prompt rule) measurably helped on the one hallucination case found,
+    but isn't proven against ambiguous inputs (a document that mentions
+    health only in passing). A more robust version might need a second,
+    independent signal beyond "does the LLM think this is empty" -- worth
+    revisiting once more real uploads (not just hand-picked test cases)
+    have gone through it.
+11. **Extend the grounding check to cover more fields, and check for false
+    positives at scale (§26).** The reseed gave real numbers for the
+    first time: it fired on 13 of 44 notes (~30%), across
+    `return_precautions`, `pain_reassessment`, `chronic_condition_status`,
+    `discharge_condition`, and `informed_consent` -- 5 of the 9 covered
+    fields now have real true-positive-catch evidence (up from 2 after
+    §25). `clinical_reasoning`, `patient_understanding_verified`,
+    `encounter_modality`, and `telehealth_consent_location` still don't;
+    `chief_complaint` still isn't covered at all. Separately, the 0.5
+    threshold has real evidence for catching true hallucinations but
+    NONE yet for avoiding false positives at scale -- nobody has manually
+    reviewed the 44 notes' kept (non-dropped) field values to check
+    whether the check ever wrongly nulled a genuine extraction. Both
+    remain open, real work, not assumed safe because the catches so far
+    all looked correct.
 12. **Research and automate more rules, following §23's pattern** --
     now that the active rule set is 100% automated, "grow the rule set"
     means finding more real, checkable documentation standards (the same
@@ -1488,14 +1900,10 @@ Not yet built:
     fundamentally doesn't have (ICD-10 codes, billing levels, EHR
     audit-trail metadata -- those stay explicitly out of scope, tracked
     for reference in `compliance_rules_full.csv`, not the active file).
-13. **Address the AUDIT-007/AUDIT-010 latency gap** §22's scorecard
-    measured directly (209s on a short note vs. a 30s/5s target) --
-    the honest options are accepting local-3B-model latency as a stated
-    limitation, switching to `LLM_PROVIDER=gemini` for the paper's
-    reported numbers, or both (report local AND hosted numbers).
-14. **Reseed all 45 real notes under the v3 rule set (§23).** Not done in
-    this session -- a full reseed takes hours on local hardware (see
-    §14/§22) and this section's changes were verified with one real
-    end-to-end audit instead, not a full-dataset re-run. The dashboard's
-    Analytics tab still reflects the older §22 rule set's numbers until
-    this happens.
+13. **Address the AUDIT-007/AUDIT-010 latency gap** — now measured twice,
+    §22 (209.4s) and §26 (198.0s), essentially unchanged across two rule-
+    set rewrites and a round of extraction fixes, confirming this is a
+    latency-of-LLM-calls problem, not a rule-count problem. The honest
+    options are accepting local-3B-model latency as a stated limitation,
+    switching to `LLM_PROVIDER=gemini` for the paper's reported numbers,
+    or both (report local AND hosted numbers).
