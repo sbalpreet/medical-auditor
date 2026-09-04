@@ -1796,6 +1796,27 @@ generic error banner) is the next real diagnostic step, not another guess.
 
 ---
 
+## 28. The dashboard's own timeout was shorter than the latency it was
+already documented to expect
+
+Found live, again through actual use: pasting a note into the dashboard
+raised `requests.exceptions.ReadTimeout` after 120 seconds. Not a new
+discovery about the system's behavior -- `scripts/slo_scorecard.py` had
+already measured 198-209s for a single real audit on this hardware,
+written up as a known, accepted limitation in §22 and re-confirmed in §26.
+The bug was narrower and more literal than that: `dashboard/app.py`'s own
+HTTP client timeouts (120s for pasted text, 180s for uploads) were simply
+set BELOW the number this project's own scorecard had already measured,
+so the dashboard was guaranteed to time out on a normal, successful,
+already-documented-as-slow audit -- not a flaky one. Raised to 300s/360s
+(upload gets extra headroom for OCR), with a comment pointing at the
+scorecard measurement instead of a bare number, and the spinner text now
+says up front how long to expect, so a demo doesn't look frozen. No
+pipeline code changed -- this was purely the dashboard not yet honoring
+numbers the rest of the project already knew.
+
+---
+
 ## What's next
 
 Done:

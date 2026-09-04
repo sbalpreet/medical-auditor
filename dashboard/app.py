@@ -62,19 +62,26 @@ with tab_run:
         elif input_mode == "Upload file" and uploaded_file is None:
             st.warning("Upload a file first.")
         else:
-            with st.spinner("Running Extraction -> Compliance -> Evidence -> Consistency -> Critic -> ML Risk -> Report agents..."):
+            with st.spinner("Running Extraction -> Compliance -> Evidence -> Consistency -> Critic -> ML Risk -> Report agents... "
+                             "(1-4 minutes on local Ollama -- see docs/LEARNING_LOG.md #22/#26 for measured latency)"):
                 try:
+                    # Timeouts set well above measured worst-case latency, not guessed: the
+                    # SLO scorecard (scripts/slo_scorecard.py, see docs/LEARNING_LOG.md #22/#26)
+                    # measured 198-209s for a single SHORT note on this project's local Ollama
+                    # setup -- a real, known, documented limitation (AUDIT-007/010), not
+                    # something a shorter client timeout should race against. Upload gets extra
+                    # headroom on top for OCR (src/ingestion.py) when the file is a scanned PDF/image.
                     if input_mode == "Paste text":
                         resp = requests.post(
                             f"{API_URL}/audit",
                             json={"note_text": note_text, "note_id": note_id or None},
-                            timeout=120,
+                            timeout=300,
                         )
                     else:
                         resp = requests.post(
                             f"{API_URL}/audit/upload",
                             files={"file": (uploaded_file.name, uploaded_file.getvalue())},
-                            timeout=180,
+                            timeout=360,
                         )
                     resp.raise_for_status()
                     report = AuditReport.model_validate(resp.json())
